@@ -1,4 +1,4 @@
 :HL["/dashboard-unificata/_next/static/css/8267ca2ff1a8bd07.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"_not-found","h":96,"c":"$Q2"}]]
-0:{"b":"5Taw_tqRY-Lr6yNpMWKRM","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"MTIx68fg8Jz5iC33iwAzQ","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
