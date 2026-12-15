@@ -89,19 +89,49 @@ async function read(req, env, key, name) {
     return null;
   }
 }
+// Only fixed, public messages leave the Worker. Never log the callback or the provider response.
+const problems = {
+  C1: "Google ha rifiutato le credenziali dell’app. Verifica che ID e segreto su Cloudflare appartengano allo stesso client Dashboard Cloudflare.",
+  C2: "Google ha rifiutato la richiesta di accesso. Controlla la configurazione OAuth del client web.",
+  C3: "Il servizio di autorizzazione Google non ha risposto correttamente. Attendi un minuto e riprova.",
+  C4: "Non è stato possibile verificare l’account Google. Riprova tra un minuto.",
+  C5: "Non è stato possibile salvare la sessione sul dispositivo. Riprova e segnala questo codice se il problema continua.",
+};
+class LoginIssue extends Error {}
+function problemPage(id) {
+  return new Response(`<!doctype html><html lang="it"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Accesso Google · Dashboard Unificata</title>
+    <body bgcolor="#101927" text="#ffffff" link="#ffcf89" vlink="#ffcf89">
+    <main><p>Dashboard Unificata</p><h1>Accesso Google · ${id}</h1>
+    <p>${problems[id]}</p><p><a href="/">Torna alla dashboard</a></p></main></body></html>`,
+    {headers:{...policy, "Content-Type":"text/html; charset=utf-8"}});
+}
 async function token(env, params) {
+  try {
+    return await exchange(env, params);
+  } catch (error) {
+    if (error instanceof LoginIssue) throw error;
+    throw new LoginIssue("C3");
+  }
+}
+async function exchange(env, params) {
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(12000),
     body: new URLSearchParams({
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
+      client_id: env.GOOGLE_CLIENT_ID.trim(),
+      client_secret: env.GOOGLE_CLIENT_SECRET.trim(),
       ...params,
     }),
   });
   const result = await response.json();
+  if (result.error === "invalid_client" || response.status === 401)
+    throw new LoginIssue("C1");
   if (result.error === "invalid_grant") return null;
+  if (response.status === 400 || response.status === 403)
+    throw new LoginIssue("C2");
   if (!response.ok || !result.access_token || !(Number(result.expires_in) > 0))
     throw Error("google");
   return result;
@@ -113,6 +143,10 @@ function grant(names) {
 }
 async function handle(req, env) {
   const u = new URL(req.url);
+  if (req.method === "GET" && u.pathname.startsWith("/auth/problem/")) {
+    const id = u.pathname.slice("/auth/problem/".length);
+    return Object.hasOwn(problems, id) ? problemPage(id) : redirect("/");
+  }
   if (!u.pathname.startsWith("/auth/")) return env.ASSETS.fetch(req);
   if (
     !env.APP_ORIGIN ||
@@ -152,7 +186,7 @@ async function handle(req, env) {
       await crypto.subtle.digest("SHA-256", encoder.encode(verifier)),
     );
     const params = new URLSearchParams({
-      client_id: env.GOOGLE_CLIENT_ID,
+      client_id: env.GOOGLE_CLIENT_ID.trim(),
       response_type: "code",
       redirect_uri: cb,
       scope: ["openid", "email", ...requested].join(" "),
@@ -190,16 +224,21 @@ async function handle(req, env) {
       grant_type: "authorization_code",
     });
     if (!result?.refresh_token) return fail("grant");
-    const profile = await fetch(
-      "https://openidconnect.googleapis.com/v1/userinfo",
-      {
-        headers: { Authorization: "Bearer " + result.access_token },
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-      },
-    );
-    if (!profile.ok) return fail("owner");
-    const identity = await profile.json();
+    let identity;
+    try {
+      const profile = await fetch(
+        "https://openidconnect.googleapis.com/v1/userinfo",
+        {
+          headers: { Authorization: "Bearer " + result.access_token },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (!profile.ok) throw new LoginIssue("C4");
+      identity = await profile.json();
+    } catch {
+      throw new LoginIssue("C4");
+    }
     if (
       identity.email_verified !== true ||
       identity.email?.toLowerCase() !== env.OWNER_EMAIL.trim().toLowerCase()
@@ -264,9 +303,10 @@ export default {
   async fetch(req, env) {
     try {
       return await handle(req, env);
-    } catch {
+    } catch (error) {
+      const id = error instanceof LoginIssue ? error.message : "C5";
       return new URL(req.url).pathname === "/auth/callback"
-        ? redirect("/#auth-failed")
+        ? cookie(redirect("/auth/problem/" + id), TEMP, "", 0)
         : json({ error: "temporary" }, 503);
     }
   },
