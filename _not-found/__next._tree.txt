@@ -1,4 +1,4 @@
-:HL["/dashboard-unificata/_next/static/css/80c3ac3357ecdd60.css","style"]
+:HL["/dashboard-unificata/_next/static/css/46857c436411ca63.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"_not-found","h":96,"c":"$Q2"}]]
-0:{"b":"tdupEqzroI62iYO2WldgF","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"lN3Im3nfta0ie46tIfybR","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
