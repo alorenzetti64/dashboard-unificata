@@ -118,7 +118,7 @@ async function token(env, params) {
 async function exchange(env, params) {
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(12000),
     body: new URLSearchParams({
       client_id: env.GOOGLE_CLIENT_ID.trim(),
@@ -126,6 +126,7 @@ async function exchange(env, params) {
       ...params,
     }),
   });
+  if (response.status >= 300 && response.status < 400) throw new LoginIssue("C3");
   const result = await response.json();
   if (result.error === "invalid_client" || response.status === 401)
     throw new LoginIssue("C1");
@@ -230,7 +231,7 @@ async function handle(req, env) {
         "https://openidconnect.googleapis.com/v1/userinfo",
         {
           headers: { Authorization: "Bearer " + result.access_token },
-          redirect: "error",
+          redirect: "manual",
           signal: AbortSignal.timeout(10000),
         },
       );
