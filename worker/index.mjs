@@ -180,6 +180,28 @@ async function handle(req, env) {
     "encrypt",
     "decrypt",
   ]);
+  if (u.pathname === "/auth/voice") {
+    const input = await req.json();
+    if (input.action === "seed") {
+      if (typeof input.text !== "string" || input.text.length > 50000)
+        return json({}, 400);
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        encoder.encode(input.text),
+      );
+      if (
+        Array.from(new Uint8Array(digest), (n) =>
+          n.toString(16).padStart(2, "0"),
+        ).join("") !==
+        "5b2609af81cd85ce53e587ac30964c787b046a544493fad7b10630832ad68c5c"
+      )
+        return json({}, 403);
+    } else if (!(await read(req, env, key, SESSION))) return json({}, 401);
+    return env.VOICE.get(env.VOICE.idFromName("profile")).fetch(
+      "https://voice.local/",
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  }
   if (u.pathname === "/auth/alerts") {
     if (!(await read(req, env, key, SESSION))) return json({}, 401);
     const data = await req.json();
@@ -436,5 +458,41 @@ export class DeadlineAlerts {
       await this.db.put("plan", plan);
     }
     if (plan.slots.length) await this.db.setAlarm(plan.slots[0]);
+  }
+}
+
+export class VoiceStore {
+  constructor(ctx) {
+    this.ctx = ctx;
+  }
+  async fetch(req) {
+    const { action, text, version } = await req.json();
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const db = this.ctx.storage;
+      const current = await db.get("profile");
+      if (action === "seed") {
+        if (!current)
+          await db.put("profile", { original: text, text, version: 1 });
+        return json({ ready: true });
+      }
+      if (!current) return json({}, 503);
+      if (action === "read") return json(current);
+      if (
+        action !== "save" ||
+        typeof text !== "string" ||
+        !text.trim() ||
+        text.length > 50000
+      )
+        return json({}, 400);
+      if (version !== current.version) return json({}, 409);
+      const next = {
+        original: current.original,
+        text,
+        previous: current.text,
+        version: version + 1,
+      };
+      await db.put("profile", next);
+      return json(next);
+    });
   }
 }

@@ -20,6 +20,10 @@
       {
         "name": "ALERTS",
         "class_name": "DeadlineAlerts"
+      },
+      {
+        "name": "VOICE",
+        "class_name": "VoiceStore"
       }
     ]
   },
@@ -28,6 +32,12 @@
       "tag": "alerts-v1",
       "new_sqlite_classes": [
         "DeadlineAlerts"
+      ]
+    },
+    {
+      "tag": "voice-v1",
+      "new_sqlite_classes": [
+        "VoiceStore"
       ]
     }
   ]
