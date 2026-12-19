@@ -99,13 +99,15 @@ const problems = {
 };
 class LoginIssue extends Error {}
 function problemPage(id) {
-  return new Response(`<!doctype html><html lang="it"><meta charset="utf-8">
+  return new Response(
+    `<!doctype html><html lang="it"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Accesso Google · Dashboard Unificata</title>
     <body bgcolor="#101927" text="#ffffff" link="#ffcf89" vlink="#ffcf89">
     <main><p>Dashboard Unificata</p><h1>Accesso Google · ${id}</h1>
     <p>${problems[id]}</p><p><a href="/">Torna alla dashboard</a></p></main></body></html>`,
-    {headers:{...policy, "Content-Type":"text/html; charset=utf-8"}});
+    { headers: { ...policy, "Content-Type": "text/html; charset=utf-8" } },
+  );
 }
 async function token(env, params) {
   try {
@@ -126,7 +128,8 @@ async function exchange(env, params) {
       ...params,
     }),
   });
-  if (response.status >= 300 && response.status < 400) throw new LoginIssue("C3");
+  if (response.status >= 300 && response.status < 400)
+    throw new LoginIssue("C3");
   const result = await response.json();
   if (result.error === "invalid_client" || response.status === 401)
     throw new LoginIssue("C1");
@@ -177,6 +180,15 @@ async function handle(req, env) {
     "encrypt",
     "decrypt",
   ]);
+  if (u.pathname === "/auth/alerts") {
+    if (!(await read(req, env, key, SESSION))) return json({}, 401);
+    const data = await req.json();
+    if (!/^[a-f0-9-]{36}$/.test(data.device)) return json({}, 400);
+    return env.ALERTS.get(env.ALERTS.idFromName(data.device)).fetch(
+      "https://alerts.local/",
+      { method: "POST", body: JSON.stringify(data) },
+    );
+  }
   if (u.pathname === "/auth/start") {
     const { services } = await req.json();
     const requested = grant(Array.isArray(services) ? services : []);
@@ -312,3 +324,117 @@ export default {
     }
   },
 };
+
+// One schedule per installation. No Google token, event title or document.
+export class DeadlineAlerts {
+  constructor(state, env) {
+    this.db = state.storage;
+    this.origin = env.APP_ORIGIN;
+  }
+  async fetch(req) {
+    const { action, endpoint, times } = await req.json();
+    if (action === "off") {
+      await this.db.deleteAlarm();
+      await this.db.delete("plan");
+      return json({ ok: true });
+    }
+    let pair = await this.db.get("pair");
+    if (!pair) {
+      const keys = await crypto.subtle.generateKey(
+        { name: "ECDSA", namedCurve: "P-256" },
+        true,
+        ["sign", "verify"],
+      );
+      pair = {
+        publicKey: base64(await crypto.subtle.exportKey("raw", keys.publicKey)),
+        privateKey: await crypto.subtle.exportKey("jwk", keys.privateKey),
+      };
+      await this.db.put("pair", pair);
+    }
+    if (action === "key") return json({ key: pair.publicKey });
+    const url = new URL(endpoint);
+    if (
+      !/^https:\/\/(?:[a-z0-9-]+\.)*(?:push\.apple\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/.test(
+        url.origin,
+      ) &&
+      url.origin !== "https://fcm.googleapis.com"
+    )
+      return json({}, 400);
+    if (url.username || url.password || endpoint.length > 4096)
+      return json({}, 400);
+    if (action === "test") {
+      const res = await this.send(endpoint, pair);
+      return json({ ok: res.ok }, res.ok ? 200 : 502);
+    }
+    if (
+      action !== "plan" ||
+      !Array.isArray(times) ||
+      times.length > 180 ||
+      !times.every(Number.isSafeInteger)
+    )
+      return json({}, 400);
+    const slots = [...new Set(times)]
+      .filter((t) => t > Date.now() && t < Date.now() + 47 * 86400000)
+      .sort((a, b) => a - b);
+    await this.db.put("plan", { endpoint, slots });
+    if (slots.length) await this.db.setAlarm(slots[0]);
+    else await this.db.deleteAlarm();
+    return json({ count: slots.length });
+  }
+  async send(endpoint, pair) {
+    const pack = (obj) => base64(encoder.encode(JSON.stringify(obj)));
+    const input =
+      pack({ typ: "JWT", alg: "ES256" }) +
+      "." +
+      pack({
+        aud: new URL(endpoint).origin,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        sub: this.origin,
+      });
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      pair.privateKey,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      encoder.encode(input),
+    );
+    return fetch(endpoint, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        TTL: "3600",
+        Authorization:
+          "vapid t=" + input + "." + base64(sig) + ", k=" + pair.publicKey,
+      },
+      body: new Uint8Array(0),
+    });
+  }
+  async alarm() {
+    const plan = await this.db.get("plan");
+    if (!plan?.slots.length) return;
+    const now = Date.now();
+    if (plan.slots[0] <= now + 1000) {
+      try {
+        const res = await this.send(plan.endpoint, await this.db.get("pair"));
+        if ([404, 410].includes(res.status)) {
+          await this.db.delete("plan");
+          return;
+        }
+        if (!res.ok) throw Error();
+      } catch {
+        if (now - plan.slots[0] < 1800000) {
+          await this.db.setAlarm(now + 300000);
+          return;
+        }
+      }
+      plan.slots = plan.slots.filter((t) => t > now + 1000);
+      await this.db.put("plan", plan);
+    }
+    if (plan.slots.length) await this.db.setAlarm(plan.slots[0]);
+  }
+}
